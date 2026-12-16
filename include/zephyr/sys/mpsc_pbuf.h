@@ -64,6 +64,16 @@ extern "C" {
 /** @brief Flag indicated that buffer is currently full. */
 #define MPSC_PBUF_FULL BIT(3)
 
+/**
+ * @brief Flag indicating that freeing or claiming an item wakes no writer.
+ *
+ * A writer blocked on a full buffer is woken through a semaphore, which takes
+ * the scheduler lock. A user that must not take it, such as a panic flush that
+ * may run with that lock held, sets this flag; a writer then sees the freed
+ * space only when its own wait times out.
+ */
+#define MPSC_PBUF_NO_WAKE BIT(4)
+
 /**@} */
 
 /* Forward declaration */

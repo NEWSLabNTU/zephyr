@@ -591,7 +591,8 @@ const union mpsc_pbuf_generic *mpsc_pbuf_claim(struct mpsc_pbuf_buffer *buffer)
 		k_spin_unlock(&buffer->lock, key);
 	} while (cont);
 
-	if (IS_ENABLED(CONFIG_MULTITHREADING) && need_post && item == NULL) {
+	if (IS_ENABLED(CONFIG_MULTITHREADING) && need_post && item == NULL &&
+	    !(buffer->flags & MPSC_PBUF_NO_WAKE)) {
 		k_sem_give(&buffer->sem);
 	}
 
@@ -627,7 +628,7 @@ void mpsc_pbuf_free(struct mpsc_pbuf_buffer *buffer,
 	MPSC_PBUF_DBG(buffer, "<<freed: %p", item);
 
 	k_spin_unlock(&buffer->lock, key);
-	if (IS_ENABLED(CONFIG_MULTITHREADING)) {
+	if (IS_ENABLED(CONFIG_MULTITHREADING) && !(buffer->flags & MPSC_PBUF_NO_WAKE)) {
 		k_sem_give(&buffer->sem);
 	}
 }
