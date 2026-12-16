@@ -106,10 +106,28 @@ K_SEM_DEFINE(log_process_thread_sem, 0, 1);
 
 static atomic_t initialized;
 static bool panic_mode;
+/* Set when log_panic() starts, before it initializes the backends. */
+static atomic_t panic_started;
 static atomic_t backend_attached;
 static atomic_t buffered_cnt;
 static atomic_t dropped_cnt;
 static k_tid_t proc_tid;
+
+/*
+ * Wakes the log processing thread, except during a panic. Messages are then
+ * processed where they are logged, so the thread has nothing to do, and
+ * waking it takes the scheduler lock, which the panicking context may hold:
+ * the stack sentinel is checked in do_swap() with that lock held, and the CPU
+ * would spin on it forever before printing anything.
+ */
+static void log_thread_wake(void)
+{
+	if (panic_mode || atomic_get(&panic_started)) {
+		return;
+	}
+
+	k_sem_give(&log_process_thread_sem);
+}
 static struct k_timer log_process_thread_timer;
 
 static log_timestamp_t dummy_timestamp(void);
@@ -190,7 +208,7 @@ static void z_log_msg_post_finalize(void)
 		 */
 		if (CONFIG_LOG_PROCESS_TRIGGER_THRESHOLD == 1) {
 			if (cnt == 0) {
-				k_sem_give(&log_process_thread_sem);
+				log_thread_wake();
 			}
 		} else {
 			if (cnt == 0) {
@@ -200,7 +218,7 @@ static void z_log_msg_post_finalize(void)
 			} else if (CONFIG_LOG_PROCESS_TRIGGER_THRESHOLD &&
 				   (cnt + 1) == CONFIG_LOG_PROCESS_TRIGGER_THRESHOLD) {
 				k_timer_stop(&log_process_thread_timer);
-				k_sem_give(&log_process_thread_sem);
+				log_thread_wake();
 			} else {
 				/* No action needed. Message processing will be triggered by the
 				 * timeout or when number of upcoming messages exceeds the
@@ -265,6 +283,7 @@ static log_timestamp_t default_rt_get_timestamp(void)
 void log_core_init(void)
 {
 	panic_mode = false;
+	atomic_set(&panic_started, 0);
 	dropped_cnt = 0;
 	buffered_cnt = 0;
 
@@ -409,7 +428,7 @@ void log_thread_trigger(void)
 	}
 
 	k_timer_stop(&log_process_thread_timer);
-	k_sem_give(&log_process_thread_sem);
+	log_thread_wake();
 }
 
 static void thread_set(k_tid_t process_tid)
@@ -423,7 +442,7 @@ static void thread_set(k_tid_t process_tid)
 	if (CONFIG_LOG_PROCESS_TRIGGER_THRESHOLD &&
 	    process_tid &&
 	    buffered_cnt >= CONFIG_LOG_PROCESS_TRIGGER_THRESHOLD) {
-		k_sem_give(&log_process_thread_sem);
+		log_thread_wake();
 	}
 }
 
@@ -569,6 +588,11 @@ void z_impl_log_panic(void)
 		return;
 	}
 
+	/* No thread is woken from here on, the backends' initialization below
+	 * included: see log_thread_wake().
+	 */
+	atomic_set(&panic_started, 1);
+
 	/* If panic happened early logger might not be initialized.
 	 * Forcing initialization of the logger and auto-starting backends.
 	 */
@@ -696,7 +720,7 @@ void z_log_notify_backend_enabled(void)
 	 * and does not skip processing and go back to sleep.
 	 */
 	if (IS_ENABLED(CONFIG_LOG_PROCESS_THREAD) && was_attached == 0) {
-		k_sem_give(&log_process_thread_sem);
+		log_thread_wake();
 	}
 }
 
@@ -811,7 +835,7 @@ void z_log_dropped(bool buffered)
 
 	if (IS_ENABLED(CONFIG_LOG_PROCESS_THREAD)) {
 		k_timer_stop(&log_process_thread_timer);
-		k_sem_give(&log_process_thread_sem);
+		log_thread_wake();
 	}
 }
 
@@ -1160,7 +1184,7 @@ static void log_backend_notify_all(enum log_backend_evt event,
 
 static void log_process_thread_timer_expiry_fn(struct k_timer *timer)
 {
-	k_sem_give(&log_process_thread_sem);
+	log_thread_wake();
 }
 
 static void log_process_thread_func(void *dummy1, void *dummy2, void *dummy3)
