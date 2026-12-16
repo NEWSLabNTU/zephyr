@@ -598,6 +598,19 @@ void z_impl_log_panic(void)
 	 */
 	(void)z_log_init(true, false);
 
+#ifdef CONFIG_MPSC_PBUF
+	/* The flush below frees each message it prints, and a free wakes writers
+	 * blocked on a full buffer: that takes the scheduler lock, which the
+	 * panicking context may hold.
+	 */
+	STRUCT_SECTION_FOREACH(log_mpsc_pbuf, buf) {
+		k_spinlock_key_t key = k_spin_lock(&buf->buf.lock);
+
+		buf->buf.flags |= MPSC_PBUF_NO_WAKE;
+		k_spin_unlock(&buf->buf.lock, key);
+	}
+#endif
+
 	if (!panic_begin()) {
 		return;
 	}
